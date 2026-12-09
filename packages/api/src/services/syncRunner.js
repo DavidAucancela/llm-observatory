@@ -86,7 +86,10 @@ function classifyProviderError(err) {
   if (/ API (401|403):/.test(msg)) return 'provider_auth';
   if (/ API 429:/.test(msg)) return 'provider_rate_limit';
   if (/ API 5\d\d:/.test(msg)) return 'provider_unavailable';
-  if (['ECONNREFUSED', 'ENOTFOUND', 'ETIMEDOUT', 'ECONNRESET'].includes(err?.code) || /fetch failed/i.test(msg)) {
+  // AbortError/TimeoutError: our own fetchWithTimeout gave up on a slow provider
+  // page ("This operation was aborted") — transient, so it must be retried.
+  if (['ECONNREFUSED', 'ENOTFOUND', 'ETIMEDOUT', 'ECONNRESET'].includes(err?.code) || /fetch failed/i.test(msg)
+      || err?.name === 'AbortError' || err?.name === 'TimeoutError' || /operation was aborted/i.test(msg)) {
     return 'provider_unreachable';
   }
   return 'sync_failed';

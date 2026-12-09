@@ -11,7 +11,7 @@
 //    /v1/organizations/cost_report) — genuine ground truth, not a local
 //    recomputation. This is reconciliation's primary source.
 
-function fetchWithTimeout(url, options = {}, timeoutMs = 15000) {
+function fetchWithTimeout(url, options = {}, timeoutMs = 30000) {
   const controller = new AbortController();
   const id = setTimeout(() => controller.abort(), timeoutMs);
   return fetch(url, { ...options, signal: controller.signal })

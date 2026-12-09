@@ -139,6 +139,8 @@ describe('sync errors carry a translatable code', () => {
     const { classifyProviderError } = require('../services/syncRunner');
     expect(classifyProviderError(new Error('Anthropic API 401: {"error":"invalid x-api-key"}'))).toBe('provider_auth');
     expect(classifyProviderError(new Error('OpenAI API 400: {"code":"reporting_lookback_exceeded"}'))).toBe('provider_lookback');
+    const abort = new Error('This operation was aborted'); abort.name = 'AbortError';
+    expect(classifyProviderError(abort)).toBe('provider_unreachable');
     expect(classifyProviderError(new Error('xAI usage API 503: down'))).toBe('provider_unavailable');
     expect(classifyProviderError(new Error('boom'))).toBe('sync_failed');
   });
