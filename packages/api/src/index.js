@@ -18,10 +18,9 @@ const http = require('http');
 const cron = require('node-cron');
 const { Server } = require('socket.io');
 const pool = require('./db/pool');
-const { retentionDays } = require('./utils/retention');
-const { markStaleRuns, refreshAll, autoSyncEnabled, setSyncEmitter, AUTO_SYNC_CRON } = require('./services/syncRunner');
+const { markStaleRuns, setSyncEmitter } = require('./services/syncRunner');
 const { socketAuth, emitToOrg } = require('./services/realtime');
-const { keyWatchAll, markStaleKeyWatchRuns, setKeyWatchEmitter, autoKeyWatchEnabled, KEY_WATCH_CRON } = require('./services/keyWatch');
+const { markStaleKeyWatchRuns, setKeyWatchEmitter } = require('./services/keyWatch');
 const logger = require('./logger');
 const { authMiddleware } = require('./middleware/auth');
 
@@ -41,9 +40,7 @@ const insightsRouter    = require('./routes/insights');
 const notificationsRouter = require('./routes/notifications');
 const evaluationsRouter = require('./routes/evaluations');
 const keyWatchRouter    = require('./routes/keyWatch');
-const { checkAlerts }   = require('./jobs/alertChecker');
-const { runReconciliation } = require('./jobs/reconciliation');
-const { seedDemo }      = require('./db/seed-demo');
+const { scheduleInProcess } = require('./jobs/scheduled');
 
 const app = express();
 const server = http.createServer(app);
@@ -228,87 +225,11 @@ async function startServer() {
     }
   }
 
-  // Cron: clean up expired revoked JWT tokens every 15 minutes
-  cron.schedule('*/15 * * * *', () => {
-    pool.query('DELETE FROM revoked_tokens WHERE exp < NOW()').catch(() => {});
-  });
-
-  // Cron: check alerts every hour
-  cron.schedule('0 * * * *', () => {
-    logger.info('Running scheduled alert check...');
-    checkAlerts();
-  });
-
-  // Cron: reconcile client-reported cost against provider token-usage APIs at 03:30 daily
-  cron.schedule('30 3 * * *', () => {
-    logger.info('Running scheduled cost reconciliation...');
-    runReconciliation();
-  });
-
-  // Cron: data retention — delete records older than DATA_RETENTION_DAYS (default 1095 = 3y) at 02:00 daily
-  cron.schedule('0 2 * * *', async () => {
-    const days = retentionDays();
-    try {
-      const result = await pool.query(
-        `DELETE FROM api_calls WHERE timestamp < NOW() - ($1 || ' days')::interval`,
-        [days]
-      );
-      if (result.rowCount > 0) logger.info(`Data retention: deleted ${result.rowCount} records older than ${days} days`);
-      // Key audit: hourly usage and findings follow the same retention; run
-      // logs are only operational, 90 days is plenty.
-      await pool.query(`DELETE FROM key_usage_hourly WHERE hour < NOW() - ($1 || ' days')::interval`, [days]);
-      await pool.query(`DELETE FROM key_events WHERE day < (NOW() - ($1 || ' days')::interval)::date`, [days]);
-      await pool.query(`DELETE FROM key_watch_runs WHERE started_at < NOW() - INTERVAL '90 days'`);
-    } catch (err) {
-      logger.error('Data retention job failed:', err.message);
-    }
-  });
-
-  // Cron: auto-sync — keeps every provider with an admin key current (from its
-  // last synced day to now) so nobody has to press Sync on each visit.
-  // AUTO_SYNC_ENABLED=false turns it off.
-  if (autoSyncEnabled()) {
-    cron.schedule(AUTO_SYNC_CRON, async () => {
-      try {
-        const results = await refreshAll({ trigger: 'auto' });
-        if (results.locked) { logger.info('Auto-sync: another instance is running it, skipped'); return; }
-        const started = results.filter(r => r.status === 'started').length;
-        logger.info(`Auto-sync: ${started} run(s), ${results.length - started} skipped`);
-      } catch (err) {
-        logger.error('Auto-sync failed:', err.message);
-      }
-    });
-  }
-
-  // Cron: key audit — every hour at :45, asks OpenAI/Anthropic what each API
-  // key did and compares it with what the SDK recorded (services/keyWatch.js).
-  // KEY_WATCH_ENABLED=false turns it off.
-  if (autoKeyWatchEnabled()) {
-    cron.schedule(KEY_WATCH_CRON, async () => {
-      try {
-        const results = await keyWatchAll({ trigger: 'auto' });
-        if (results.locked) { logger.info('Key watch: another instance is running it, skipped'); return; }
-        const fresh = results.reduce((a, r) => a + (r.new_events || 0), 0);
-        const failed = results.filter(r => r.status === 'error').length;
-        logger.info(`Key watch: ${results.length} provider(s), ${fresh} new finding(s), ${failed} failed`);
-      } catch (err) {
-        logger.error('Key watch failed:', err.message);
-      }
-    });
-  }
-
-  // Cron: refresh demo showcase data weekly (Mondays 05:00) — only if the demo org exists
-  cron.schedule('0 5 * * 1', async () => {
-    try {
-      const demo = await pool.query(`SELECT 1 FROM organizations WHERE slug = 'demo'`);
-      if (demo.rowCount === 0) return;
-      logger.info('Refreshing demo org data...');
-      await seedDemo();
-      logger.info('Demo org data refreshed');
-    } catch (err) {
-      logger.error('Demo refresh failed:', err.message);
-    }
-  });
+  // Scheduled jobs (sync, key audit, alerts, retention, reconciliation, demo
+  // refresh) live in jobs/scheduled.js. In production they run from the Railway
+  // Cron service (scripts/run-scheduled.js) because this service sleeps;
+  // SCHEDULER_IN_PROCESS=false keeps them from also running here.
+  scheduleInProcess(cron);
 
   server.listen(port, () => logger.info(`🚀 API server running on port ${port}`));
 }
