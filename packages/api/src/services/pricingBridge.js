@@ -9,6 +9,7 @@
 // and routes/metrics.js (model-recognition warning on ingest).
 
 const sdk = require('@llm-observatory/sdk');
+const { catalogTable } = require('./modelCatalog');
 
 // provider -> SDK cost fn. All are (model, inputTokens, outputTokens) => number
 // (USD); each normalizes the model id (snapshot-suffix stripping) internally and
@@ -46,19 +47,35 @@ function canonicalModelId(provider, model) {
   return sdk.normalizeModelId(model, PROVIDER_PRICING_TABLES[provider]);
 }
 
+// Fallback for models the SDK's curated table doesn't know: the daily-refreshed
+// model_prices catalog (services/modelCatalog.js). The SDK table always wins —
+// the catalog only fills gaps, so a curated price is never overridden.
+function catalogPrice(provider, model) {
+  const table = catalogTable(provider);
+  if (!table || !model) return null;
+  return table[sdk.normalizeModelId(model, table)] || null;
+}
+
+function sdkKnows(provider, model) {
+  const table = PROVIDER_PRICING_TABLES[provider];
+  return Boolean(table && table[sdk.normalizeModelId(model, table)]);
+}
+
 function isKnownModel(provider, model) {
   const table = PROVIDER_PRICING_TABLES[provider];
+  if (table && table[sdk.normalizeModelId(model, table)]) return true;
+  if (catalogPrice(provider, model)) return true;
   // Guard against a deployed SDK build that hasn't shipped a provider's table
   // yet: don't flag those as "unrecognized", only genuinely unknown providers.
   if (!table) return KNOWN_PROVIDERS.has(provider);
-  return Boolean(table[sdk.normalizeModelId(model, table)]);
+  return false;
 }
 
 // tokens: { uncachedInput, cacheReadInput, cacheCreationInput, output } — all
 // optional, default 0. Returns the USD estimate for this slice of usage.
 function costForProviderUsage(provider, model, tokens = {}) {
   const fn = PROVIDER_COST_FNS[provider];
-  if (!fn) {
+  if (!fn && !catalogPrice(provider, model)) {
     console.warn(`[pricingBridge] No cost fn for provider "${provider}" — cost set to $0`);
     return 0;
   }
@@ -70,6 +87,10 @@ function costForProviderUsage(provider, model, tokens = {}) {
   const effectiveInput =
     uncached + cacheRead + Math.round(cacheWrite * CACHE_CREATION_INPUT_MULTIPLIER);
 
+  if (!sdkKnows(provider, model)) {
+    const price = catalogPrice(provider, model);
+    if (price) return (effectiveInput / 1_000_000) * price.input + (output / 1_000_000) * price.output;
+  }
   return fn(model, effectiveInput, output); // fn normalizes the model id itself
 }
 
