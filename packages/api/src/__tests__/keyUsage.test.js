@@ -1,7 +1,7 @@
 // Provider fetchers for the key audit (services/keyUsage.js), against a mocked
 // fetch. Shapes follow OpenAI's openapi spec and Anthropic's Admin API docs.
 const {
-  hintTail, listOpenAIKeys, fetchOpenAIKeyUsage, disableOpenAIKey,
+  hintTail, compactHint, listOpenAIKeys, fetchOpenAIKeyUsage, disableOpenAIKey,
   listAnthropicKeys, fetchAnthropicKeyUsage, disableAnthropicKey,
 } = require('../services/keyUsage');
 const { classifyProviderError } = require('../services/syncRunner');
@@ -37,6 +37,16 @@ describe('hintTail', () => {
     expect(hintTail('sk-proj-…Xy_9')).toBe('Xy_9');
     expect(hintTail('sk-abc...def')).toBe(null);
     expect(hintTail(null)).toBe(null);
+  });
+});
+
+describe('compactHint', () => {
+  it('collapses a long asterisk run and keeps the prefix and tail', () => {
+    const hint = compactHint(`sk-proj-${'*'.repeat(150)}0aIA`);
+    expect(hint).toBe('sk-proj-***0aIA');
+    expect(hintTail(hint)).toBe('0aIA');
+    expect(compactHint('sk-...0aIA')).toBe('sk-...0aIA');
+    expect(compactHint(undefined)).toBe(null);
   });
 });
 

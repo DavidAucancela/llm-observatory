@@ -48,6 +48,14 @@ function hintTail(hint) {
   return m ? m[1] : null;
 }
 
+// A provider may mask a key with one asterisk per hidden character, which makes
+// the hint as long as the key (160+ chars for OpenAI project keys). Collapse the
+// run: only the visible prefix and tail mean anything.
+function compactHint(hint) {
+  if (!hint || typeof hint !== 'string') return null;
+  return hint.replace(/\*{4,}/g, '***');
+}
+
 const toDate = (unixSecs) => (unixSecs ? new Date(unixSecs * 1000) : null);
 const int = (v) => parseInt(v || 0, 10) || 0;
 
@@ -81,7 +89,7 @@ async function listOpenAIKeys(cred) {
       keys.push({
         key_id:                k.id,
         name:                  k.name || null,
-        redacted_hint:         k.redacted_value || null,
+        redacted_hint:         compactHint(k.redacted_value),
         project_id:            p.id,
         project_name:          p.name || null,
         status:                'active',
@@ -189,7 +197,7 @@ async function listAnthropicKeys(cred) {
     return {
       key_id:                k.id,
       name:                  k.name || null,
-      redacted_hint:         k.partial_key_hint || null,
+      redacted_hint:         compactHint(k.partial_key_hint),
       project_id:            ws,
       project_name:          ws ? (names.get(ws) || ws) : 'Default',
       status:                k.status || 'active',
@@ -245,7 +253,7 @@ async function disableAnthropicKey(cred, key) {
 }
 
 module.exports = {
-  hintTail,
+  hintTail, compactHint,
   listOpenAIKeys, fetchOpenAIKeyUsage, disableOpenAIKey,
   listAnthropicKeys, fetchAnthropicKeyUsage, disableAnthropicKey,
   OPENAI_USAGE_KINDS,

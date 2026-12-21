@@ -98,6 +98,19 @@ const post = (jwt, path, body) => request(app).post(path).set('Authorization', `
 const patch = (jwt, path, body) => request(app).patch(path).set('Authorization', `Bearer ${jwt}`).send(body || {});
 
 describe('runKeyWatch — first run (backfill)', () => {
+  it('stores provider ids and hints of any length', async () => {
+    const { orgId } = await setup();
+    const id = 'key_' + 'x'.repeat(200);
+    fakeOpenAI({
+      inventory: [{ ...INVENTORY[1], key_id: id, redacted_hint: 'sk-' + 'y'.repeat(200) + 'BBBB', project_id: 'p'.repeat(200) }],
+      usage: [comp(id, NOW_HOUR - HOUR)],
+    });
+    const res = await runKeyWatch({ orgId, provider: 'openai', trigger: 'manual', now: NOW });
+    expect(res.status).toBe('ok');
+    const ev = await pool.query('SELECT key_id FROM key_events WHERE org_id = $1', [orgId]);
+    expect(ev.rows).toEqual([{ key_id: id }]);
+  });
+
   it('finds the incident, keeps past findings quiet and pushes only recent ones to the bell', async () => {
     const { orgId, jwt } = await setup();
     const calls = fakeOpenAI();

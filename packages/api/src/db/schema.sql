@@ -519,3 +519,13 @@ CREATE TABLE IF NOT EXISTS key_watch_runs (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_key_watch_one_running ON key_watch_runs(org_id, provider) WHERE status = 'running';
 CREATE INDEX IF NOT EXISTS idx_key_watch_runs_org ON key_watch_runs(org_id, provider, started_at DESC);
+
+-- ── Provider-issued strings are not ours to cap ──────────────────────────────
+-- OpenAI returned one longer than 120 chars and the whole key audit failed for
+-- that provider every hour. varchar → text is a catalog-only change (no table
+-- rewrite) and a no-op when already text.
+ALTER TABLE provider_keys    ALTER COLUMN key_id        TYPE TEXT;
+ALTER TABLE provider_keys    ALTER COLUMN redacted_hint TYPE TEXT;
+ALTER TABLE provider_keys    ALTER COLUMN project_id    TYPE TEXT;
+ALTER TABLE key_usage_hourly ALTER COLUMN key_id        TYPE TEXT;
+ALTER TABLE key_events       ALTER COLUMN key_id        TYPE TEXT;
