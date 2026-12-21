@@ -13,6 +13,7 @@ const { keyWatchAll, autoKeyWatchEnabled, KEY_WATCH_CRON } = require('../service
 const { checkAlerts } = require('./alertChecker');
 const { runReconciliation } = require('./reconciliation');
 const { seedDemo } = require('../db/seed-demo');
+const { refreshCatalog, repriceUnpriced } = require('../services/modelCatalog');
 
 const always = () => true;
 
@@ -75,6 +76,17 @@ const JOBS = [
     cron: '30 3 * * *',
     due: (d) => d.getUTCHours() === 3,
     run: () => runReconciliation(),
+  },
+  {
+    // New models get a price without an SDK release: refresh the public price
+    // catalog, then cost the $0 rows whose model is now priced.
+    name: 'pricing-catalog',
+    cron: '10 4 * * *',
+    due: (d) => d.getUTCHours() === 4,
+    run: async () => {
+      await refreshCatalog();
+      await repriceUnpriced();
+    },
   },
   {
     name: 'demo-refresh',

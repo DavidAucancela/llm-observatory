@@ -41,6 +41,7 @@ const notificationsRouter = require('./routes/notifications');
 const evaluationsRouter = require('./routes/evaluations');
 const keyWatchRouter    = require('./routes/keyWatch');
 const { scheduleInProcess } = require('./jobs/scheduled');
+const { startCatalogReload } = require('./services/modelCatalog');
 
 const app = express();
 const server = http.createServer(app);
@@ -230,6 +231,8 @@ async function startServer() {
   // Cron service (scripts/run-scheduled.js) because this service sleeps;
   // SCHEDULER_IN_PROCESS=false keeps them from also running here.
   scheduleInProcess(cron);
+  // Model price catalog (services/modelCatalog.js) → in-memory, reloaded every 10 min.
+  startCatalogReload();
 
   server.listen(port, () => logger.info(`🚀 API server running on port ${port}`));
 }

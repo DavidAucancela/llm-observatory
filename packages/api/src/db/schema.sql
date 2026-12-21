@@ -529,3 +529,19 @@ ALTER TABLE provider_keys    ALTER COLUMN redacted_hint TYPE TEXT;
 ALTER TABLE provider_keys    ALTER COLUMN project_id    TYPE TEXT;
 ALTER TABLE key_usage_hourly ALTER COLUMN key_id        TYPE TEXT;
 ALTER TABLE key_events       ALTER COLUMN key_id        TYPE TEXT;
+-- Model price catalog (services/modelCatalog.js). Global, not org-scoped:
+-- public list prices. Filled daily from a public catalog (LiteLLM's
+-- model_prices_and_context_window.json) so a newly released model is priced
+-- without publishing a new SDK. The SDK's curated tables still win
+-- (pricingBridge); this only covers models they don't know. Rows with
+-- source = 'manual' (inserted by an operator via SQL) are never overwritten.
+-- Prices are USD per 1M tokens, like the SDK tables.
+CREATE TABLE IF NOT EXISTS model_prices (
+  provider           VARCHAR(50)  NOT NULL,
+  model              VARCHAR(200) NOT NULL,
+  input_per_mtok     DECIMAL(12,6) NOT NULL,
+  output_per_mtok    DECIMAL(12,6) NOT NULL,
+  source             VARCHAR(20)  NOT NULL DEFAULT 'catalog', -- catalog | manual
+  updated_at         TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (provider, model)
+);

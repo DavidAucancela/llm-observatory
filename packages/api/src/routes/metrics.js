@@ -4,7 +4,7 @@ const pool = require('../db/pool');
 const { deliverWebhooks } = require('../services/webhooks');
 const { emitNewMetric } = require('../services/realtime');
 const { rangeMiddleware, appendTimeWindow, bucketUnitFor } = require('../utils/dateRange');
-const { isKnownModel, splitRecordedCost } = require('../services/pricingBridge');
+const { isKnownModel, splitRecordedCost, costForProviderUsage } = require('../services/pricingBridge');
 const { PROVIDERS } = require('../constants/providers');
 const { computeCoverage } = require('../services/coverage');
 
@@ -123,6 +123,22 @@ router.post('/', async (req, res) => {
     if (data.status_code >= 400) {
       if (data.cost_usd > 0) data.cost_usd = 0;
       if (req.body.cost_confidence === undefined) data.cost_confidence = 'unknown';
+    } else if (data.cost_usd === 0 && (data.input_tokens || 0) + (data.output_tokens || 0) > 0) {
+      // The client SDK couldn't price this model (its bundled table predates
+      // it). Price it here from pricingBridge — SDK table, then the daily model
+      // catalog — so a new model is costed without publishing a new SDK.
+      // Unknown everywhere → stays $0 flagged 'unknown'; the daily catalog job
+      // reprices it once a price appears (modelCatalog.repriceUnpriced).
+      const serverCost = isKnownModel(data.provider, data.model)
+        ? costForProviderUsage(data.provider, data.model,
+            { uncachedInput: data.input_tokens, output: data.output_tokens })
+        : 0;
+      if (serverCost > 0) {
+        data.cost_usd = serverCost;
+        data.cost_confidence = 'known';
+      } else if (req.body.cost_confidence === undefined) {
+        data.cost_confidence = 'unknown';
+      }
     }
 
     // Heuristic likely-retry detection: same (provider, model, prompt_preview,
