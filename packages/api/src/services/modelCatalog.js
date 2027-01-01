@@ -27,23 +27,37 @@ const PROVIDER_MAP = {
   deepinfra: { provider: 'deepinfra', prefix: 'deepinfra/' },
 };
 
+// Image models bill image tokens at their own rate (gpt-image-1.5: $32/1M vs
+// $10 for text), but api_calls has no text/image split. Pricing them with the
+// catalog's text rate would book a fraction of the real cost as 'known', so
+// they get no catalog price and stay 'unknown'.
+function isImageModel(entry) {
+  return entry.mode === 'image_generation' || entry.output_cost_per_image_token != null;
+}
+
+// Catalog entry -> { provider, model } in our ids, or null if it isn't ours.
+function toOurModel(key, entry) {
+  const map = entry && typeof entry === 'object' && PROVIDER_MAP[entry.litellm_provider];
+  if (!map) return null;
+  const model = map.prefix && key.startsWith(map.prefix) ? key.slice(map.prefix.length) : key;
+  // deepinfra ids are "org/model"; for everyone else a "/" is a regional or
+  // routing alias (e.g. "azure/..."), not a model id the SDK would report.
+  if (!model || (model.includes('/') && map.provider !== 'deepinfra')) return null;
+  return { provider: map.provider, model };
+}
+
 // Pure: LiteLLM JSON -> [{provider, model, input, output}] (USD per 1M tokens).
 // Keeps only entries with both an input and an output token price.
 function parseCatalog(json) {
   const out = [];
   for (const [key, v] of Object.entries(json || {})) {
-    if (!v || typeof v !== 'object') continue;
-    const map = PROVIDER_MAP[v.litellm_provider];
-    if (!map) continue;
+    const ours = toOurModel(key, v);
+    if (!ours || isImageModel(v)) continue;
     if (v.input_cost_per_token == null || v.output_cost_per_token == null) continue;
     const inTok = Number(v.input_cost_per_token);
     const outTok = Number(v.output_cost_per_token);
     if (!Number.isFinite(inTok) || !Number.isFinite(outTok) || inTok < 0 || outTok < 0) continue;
-    const model = map.prefix && key.startsWith(map.prefix) ? key.slice(map.prefix.length) : key;
-    // deepinfra ids are "org/model"; for everyone else a "/" is a regional or
-    // routing alias (e.g. "azure/..."), not a model id the SDK would report.
-    if (!model || (model.includes('/') && map.provider !== 'deepinfra')) continue;
-    out.push({ provider: map.provider, model, input: inTok * 1e6, output: outTok * 1e6 });
+    out.push({ ...ours, input: inTok * 1e6, output: outTok * 1e6 });
   }
   return out;
 }
@@ -78,7 +92,8 @@ function startCatalogReload(everyMs = 10 * 60 * 1000) {
 async function refreshCatalog({ fetchImpl = fetch } = {}) {
   const res = await fetchImpl(CATALOG_URL, { signal: AbortSignal.timeout(30000) });
   if (!res.ok) throw new Error(`catalog HTTP ${res.status}`);
-  const entries = parseCatalog(await res.json());
+  const json = await res.json();
+  const entries = parseCatalog(json);
   // A truncated or reshaped file must not wipe out prices we already have.
   if (entries.length < 50) throw new Error(`catalog suspiciously small (${entries.length} entries) — not applied`);
   const client = await pool.connect();
@@ -94,6 +109,14 @@ async function refreshCatalog({ fetchImpl = fetch } = {}) {
                updated_at = NOW()
          WHERE model_prices.source <> 'manual'`,
         [e.provider, e.model, e.input, e.output]);
+    }
+    // Drop image-model prices stored before parseCatalog skipped them.
+    for (const [key, v] of Object.entries(json)) {
+      const ours = toOurModel(key, v);
+      if (!ours || !isImageModel(v)) continue;
+      await client.query(
+        `DELETE FROM model_prices WHERE provider = $1 AND model = $2 AND source = 'catalog'`,
+        [ours.provider, ours.model]);
     }
     await client.query('COMMIT');
   } catch (err) {

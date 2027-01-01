@@ -28,6 +28,14 @@ describe('parseCatalog', () => {
       { provider: 'deepinfra', model: 'meta-llama/L-70B', input: expect.closeTo(0.2), output: expect.closeTo(0.4) },
     ]);
   });
+
+  it('skips image models, whose image tokens cost more than the listed text rate', () => {
+    expect(parseCatalog({
+      'gpt-image-1.5':      { litellm_provider: 'openai', mode: 'image_generation', input_cost_per_token: 5e-6, output_cost_per_token: 1e-5, output_cost_per_image_token: 3.2e-5 },
+      'gemini/gemini-9-image': { litellm_provider: 'gemini', mode: 'image_generation', input_cost_per_token: 3e-6, output_cost_per_token: 1.2e-5 },
+      'gpt-chat-with-images':  { litellm_provider: 'openai', mode: 'chat', input_cost_per_token: 1e-6, output_cost_per_token: 1e-5, output_cost_per_image_token: 3e-5 },
+    })).toEqual([]);
+  });
 });
 
 describe('pricingBridge catalog fallback', () => {
@@ -104,6 +112,31 @@ describe('refreshCatalog + repriceUnpriced', () => {
     const row = await pool.query(`SELECT cost_usd, cost_confidence FROM api_calls WHERE org_id = $1`, [orgId]);
     expect(Number(row.rows[0].cost_usd)).toBeCloseTo(4);
     expect(row.rows[0].cost_confidence).toBe('known');
+  });
+
+  it('removes image-model prices stored earlier (not manual ones) and leaves those calls unknown', async () => {
+    const image = (provider) => ({ litellm_provider: provider, mode: 'image_generation',
+      input_cost_per_token: 5e-6, output_cost_per_token: 1e-5, output_cost_per_image_token: 3.2e-5 });
+    await pool.query(`INSERT INTO model_prices (provider, model, input_per_mtok, output_per_mtok, source) VALUES
+      ('openai', 'gpt-image-1.5', 5, 10, 'catalog'),
+      ('gemini', 'gemini-9-image', 3, 12, 'catalog'),
+      ('openai', 'chatgpt-image-latest', 5, 32, 'manual')`);
+
+    await refreshCatalog({ fetchImpl: fakeFetch({ ...catalogJson(),
+      'gpt-image-1.5': image('openai'), 'chatgpt-image-latest': image('openai'),
+      'gemini/gemini-9-image': image('gemini') }) });
+
+    const left = await pool.query(`SELECT model FROM model_prices WHERE model LIKE '%image%'`);
+    expect(left.rows).toEqual([{ model: 'chatgpt-image-latest' }]);
+
+    const { obsToken } = await createOrg('Image Org');
+    const res = await request(app).post('/api/metrics').set('Authorization', `Bearer ${obsToken}`).send({
+      provider: 'openai', model: 'gpt-image-1.5', input_tokens: 50, output_tokens: 4000, total_tokens: 4050,
+      cost_usd: 0, cost_confidence: 'unknown', latency_ms: 1, status_code: 200,
+    });
+    expect(Number(res.body.data.cost_usd)).toBe(0);
+    expect(res.body.data.cost_confidence).toBe('unknown');
+    expect((await repriceUnpriced()).updated).toBe(0);
   });
 
   it('refuses a suspiciously small catalog', async () => {
